@@ -1,0 +1,57 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+     Copyright (C) 2026 FundamentalOS
+
+     Licensed under the Apache License, Version 2.0 (the "License");
+     you may not use this file except in compliance with the License.
+     You may obtain a copy of the License at
+
+          http://www.apache.org/licenses/LICENSE-2.0
+
+     Unless required by applicable law or agreed to in writing, software
+     distributed under the License is distributed on an "AS IS" BASIS,
+     WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+     See the License for the specific language governing permissions and
+     limitations under the License.
+-->
+<resources>
+    <!-- Keys of the pads; see the keys resources in xml/. -->
+    <item name="clr" type="id"/>
+    <item name="paren" type="id"/>
+    <item name="op_pct" type="id"/>
+    <item name="op_div" type="id"/>
+    <item name="op_mul" type="id"/>
+    <item name="op_sub" type="id"/>
+    <item name="op_add" type="id"/>
+    <item name="digit_0" type="id"/>
+    <item name="digit_1" type="id"/>
+    <item name="digit_2" type="id"/>
+    <item name="digit_3" type="id"/>
+    <item name="digit_4" type="id"/>
+    <item name="digit_5" type="id"/>
+    <item name="digit_6" type="id"/>
+    <item name="digit_7" type="id"/>
+    <item name="digit_8" type="id"/>
+    <item name="digit_9" type="id"/>
+    <item name="dec_point" type="id"/>
+    <item name="del" type="id"/>
+    <item name="eq" type="id"/>
+    <item name="op_sqrt" type="id"/>
+    <item name="op_sqr" type="id"/>
+    <item name="op_pow" type="id"/>
+    <item name="op_fact" type="id"/>
+    <item name="const_pi" type="id"/>
+    <item name="const_e" type="id"/>
+    <item name="toggle_mode" type="id"/>
+    <item name="toggle_inv" type="id"/>
+    <item name="fun_sin" type="id"/>
+    <item name="fun_cos" type="id"/>
+    <item name="fun_tan" type="id"/>
+    <item name="fun_arcsin" type="id"/>
+    <item name="fun_arccos" type="id"/>
+    <item name="fun_arctan" type="id"/>
+    <item name="fun_ln" type="id"/>
+    <item name="fun_log" type="id"/>
+    <item name="fun_exp" type="id"/>
+    <item name="fun_10pow" type="id"/>
+</resources>

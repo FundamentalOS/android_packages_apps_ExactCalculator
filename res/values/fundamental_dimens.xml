@@ -1,0 +1,59 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+     Copyright (C) 2026 FundamentalOS
+
+     Licensed under the Apache License, Version 2.0 (the "License");
+     you may not use this file except in compliance with the License.
+     You may obtain a copy of the License at
+
+          http://www.apache.org/licenses/LICENSE-2.0
+
+     Unless required by applicable law or agreed to in writing, software
+     distributed under the License is distributed on an "AS IS" BASIS,
+     WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+     See the License for the specific language governing permissions and
+     limitations under the License.
+-->
+<resources>
+    <!-- The open source licences pages: a grouped list of the notices, and a reader for each. -->
+    <dimen name="license_list_margin">16dp</dimen>
+    <dimen name="license_list_corner_radius">24dp</dimen>
+    <dimen name="license_item_corner_radius">4dp</dimen>
+    <dimen name="license_item_gap">4dp</dimen>
+    <dimen name="license_item_padding_horizontal">16dp</dimen>
+    <dimen name="license_item_padding_vertical">16dp</dimen>
+    <dimen name="license_text_padding">16dp</dimen>
+    <dimen name="license_text_size">13sp</dimen>
+
+    <!-- Widest the numeric pad gets while its buttons are circles, so that the display keeps
+         enough room on wide screens. -->
+    <dimen name="pad_max_width">440dp</dimen>
+
+    <!-- Toolbar metrics: the 24dp icons at both ends sit 16dp from the screen edge and every
+         gap between neighbours is 24dp. The icon buttons' own padding (8dp for the 40dp toggles,
+         12dp for the 48dp overflow button) makes up the rest. -->
+    <dimen name="toolbar_content_inset_start">8dp</dimen>
+    <dimen name="toolbar_icon_button_gap">8dp</dimen>
+    <dimen name="toolbar_overflow_margin_end">4dp</dimen>
+
+    <!-- The overflow button's 12dp padding completes the 24dp gap to the mode indicator. -->
+    <dimen name="toolbar_mode_margin_end">12dp</dimen>
+
+    <!-- The overflow menu popup. -->
+    <dimen name="overflow_menu_shadow">8dp</dimen>
+    <dimen name="overflow_menu_min_width">200dp</dimen>
+    <dimen name="overflow_menu_corner_radius">16dp</dimen>
+    <dimen name="overflow_menu_elevation">3dp</dimen>
+    <dimen name="overflow_menu_vertical_padding">8dp</dimen>
+    <dimen name="overflow_menu_item_height">48dp</dimen>
+    <dimen name="overflow_menu_item_padding_start">16dp</dimen>
+    <dimen name="overflow_menu_item_padding_end">24dp</dimen>
+    <dimen name="overflow_menu_icon_size">24dp</dimen>
+    <dimen name="overflow_menu_icon_gap">16dp</dimen>
+
+    <!-- Larger than any button's half height, so the corners are always fully round. -->
+    <dimen name="pad_button_corner_radius">1000dp</dimen>
+
+    <!-- The toolbar toggles are 48dp touch targets around a 40dp disc. -->
+    <dimen name="toolbar_toggle_inset">4dp</dimen>
+</resources>
