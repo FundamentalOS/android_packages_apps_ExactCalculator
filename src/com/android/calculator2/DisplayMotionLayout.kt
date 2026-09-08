@@ -29,6 +29,9 @@ class DisplayMotionLayout @JvmOverloads constructor(
     private val touchSlop = ViewConfiguration.get(context).scaledTouchSlop
     private var outOfBounds = false
 
+    /** Called as a drag of the sheet begins, just before the layout takes the touch over. */
+    var onDragStarted: (() -> Unit)? = null
+
     override fun onInterceptTouchEvent(motionEvent: MotionEvent): Boolean {
         when (motionEvent.actionMasked) {
             MotionEvent.ACTION_DOWN, MotionEvent.ACTION_POINTER_DOWN -> {
@@ -58,6 +61,7 @@ class DisplayMotionLayout @JvmOverloads constructor(
                     abs(motionEvent.getY(pointerIndex) - start.y) > touchSlop
                 ) {
                     isScrolling = true
+                    onDragStarted?.invoke()
                     onTouchEvent(previousEvent)
                 }
             }

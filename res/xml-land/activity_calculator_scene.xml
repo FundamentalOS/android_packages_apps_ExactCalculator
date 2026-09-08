@@ -13,6 +13,10 @@
        state_history           (pulled down from state_basic) the history covers the pads,
        state_history_advanced  the same, pulled down from state_advanced.
      The layout file describes state_basic; the other states derive from it.
+     Every transition is linear: once MotionLayout has animated one itself it keeps the
+     transition's interpolator for every change of progress after that, the swipes included,
+     which would then run ahead of the finger. The toolbar's buttons apply the easing
+     themselves; see Calculator.animateSheetTo().
 -->
 <MotionScene xmlns:android="http://schemas.android.com/apk/res/android"
     xmlns:motion="http://schemas.android.com/apk/res-auto">
@@ -26,7 +30,7 @@
         motion:constraintSetStart="@+id/state_basic"
         motion:duration="@integer/advanced_pad_duration"
         motion:layoutDuringTransition="ignoreRequest"
-        motion:motionInterpolator="@interpolator/standard" />
+        motion:motionInterpolator="linear" />
 
     <!-- Pull the display down over the pads to open the history. Each of the two pad layouts
          has its own history state, so the pads keep their size while they slide away and the
@@ -39,7 +43,7 @@
         motion:constraintSetStart="@id/state_basic"
         motion:duration="@integer/history_duration"
         motion:layoutDuringTransition="ignoreRequest"
-        motion:motionInterpolator="@interpolator/standard">
+        motion:motionInterpolator="linear">
         <OnSwipe
             motion:dragDirection="dragDown"
             motion:limitBoundsTo="@id/display"
@@ -53,7 +57,7 @@
         motion:constraintSetStart="@id/state_advanced"
         motion:duration="@integer/history_duration"
         motion:layoutDuringTransition="ignoreRequest"
-        motion:motionInterpolator="@interpolator/standard">
+        motion:motionInterpolator="linear">
         <OnSwipe
             motion:dragDirection="dragDown"
             motion:limitBoundsTo="@id/display"

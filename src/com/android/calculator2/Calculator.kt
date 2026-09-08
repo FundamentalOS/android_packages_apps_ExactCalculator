@@ -15,8 +15,11 @@
 
 package com.android.calculator2
 
+import android.animation.Animator
+import android.animation.AnimatorListenerAdapter
 import android.animation.AnimatorSet
 import android.animation.ObjectAnimator
+import android.animation.ValueAnimator
 import android.content.ClipData
 import android.content.DialogInterface
 import android.content.Intent
@@ -44,6 +47,7 @@ import androidx.activity.OnBackPressedCallback
 import androidx.activity.enableEdgeToEdge
 import androidx.appcompat.app.AppCompatActivity
 import androidx.constraintlayout.motion.widget.MotionLayout
+import androidx.constraintlayout.widget.ConstraintSet
 import androidx.core.content.ContextCompat
 import androidx.core.graphics.Insets
 import androidx.lifecycle.Lifecycle
@@ -159,7 +163,7 @@ class Calculator : AppCompatActivity(), OnTextSizeChangeListener, AlertDialogFra
     // Shows the exact fraction under a result; the one-line layout has no room for it.
     private var fractionText: TextView? = null
     private lateinit var formulaContainer: HorizontalScrollView
-    private lateinit var mainCalculator: MotionLayout
+    private lateinit var mainCalculator: DisplayMotionLayout
 
     private lateinit var inputPad: Keypad
     private lateinit var advancedPad: Keypad
@@ -254,6 +258,8 @@ class Calculator : AppCompatActivity(), OnTextSizeChangeListener, AlertDialogFra
         setContentView(R.layout.activity_calculator)
 
         mainCalculator = findViewById(R.id.main_calculator)
+        // A pull takes over from a button's animation of the sheet; see animateSheetTo().
+        mainCalculator.onDragStarted = { sheetAnimator?.cancel() }
         findViewById<View>(R.id.overflow).setOnClickListener { showOverflowMenu() }
         setupInsets()
         modeView = findViewById(R.id.mode)
@@ -371,7 +377,7 @@ class Calculator : AppCompatActivity(), OnTextSizeChangeListener, AlertDialogFra
     )
 
     /** Pull the display sheet down over the pads, whichever way they are laid out. */
-    private fun showHistory() = mainCalculator.transitionToState(
+    private fun showHistory() = animateSheetTo(
         if (advancedToggle.isChecked) R.id.state_history_advanced else R.id.state_history
     )
 
@@ -380,8 +386,7 @@ class Calculator : AppCompatActivity(), OnTextSizeChangeListener, AlertDialogFra
         val state = mainCalculator.currentState
         when {
             showHistory && state !in HISTORY_ORIGINS -> showHistory()
-            !showHistory && state in HISTORY_ORIGINS ->
-                mainCalculator.transitionToState(HISTORY_ORIGINS.getValue(state))
+            !showHistory && state in HISTORY_ORIGINS -> animateSheetTo(HISTORY_ORIGINS.getValue(state))
         }
     }
 
@@ -393,8 +398,78 @@ class Calculator : AppCompatActivity(), OnTextSizeChangeListener, AlertDialogFra
         advancedToggle.contentDescription =
             getString(if (showAdvanced) R.string.desc_advanced_on else R.string.desc_advanced_off)
         val target = if (showAdvanced) R.id.state_advanced else R.id.state_basic
-        if (mainCalculator.currentState != target) mainCalculator.transitionToState(target)
+        if (mainCalculator.currentState != target) animateSheetTo(target)
     }
+
+    /** The animation of the display sheet that a button started; see animateSheetTo(). */
+    private var sheetAnimator: ValueAnimator? = null
+
+    /** The state the sheet last settled in, as reported to onSheetStateChanged(). */
+    private var settledSheetState = ConstraintSet.UNSET
+
+    /**
+     * Animate the display sheet to [stateId]: along the transition it is on, if that leads
+     * there, and otherwise along the one from its current state, as
+     * MotionLayout.transitionToState() would. Unlike that, the easing is applied here. The
+     * layout keeps a transition's interpolator for every change of progress that follows an
+     * animation of its own, the swipes included, which would then run ahead of the finger; so
+     * the scene's transitions are linear, and this drives their progress along the standard
+     * curve instead.
+     */
+    private fun animateSheetTo(stateId: Int) {
+        val layout = mainCalculator
+        val current = layout.currentState
+        if (current == stateId) return
+        sheetAnimator?.cancel()
+        val target = when {
+            stateId == layout.startState -> 0f
+            stateId == layout.endState -> 1f
+            current != ConstraintSet.UNSET -> {
+                layout.setTransition(current, stateId)
+                1f
+            }
+            else -> {
+                // Between states, as when a settling pull is interrupted: let the layout find
+                // its own way there from where everything is. Its transitions are linear too.
+                layout.transitionToState(stateId)
+                return
+            }
+        }
+        sheetAnimator = ValueAnimator.ofFloat(layout.progress, target).apply {
+            duration = sheetDuration(current, stateId)
+            interpolator = standardInterpolator
+            addUpdateListener { layout.progress = it.animatedValue as Float }
+            addListener(object : AnimatorListenerAdapter() {
+                private var cancelled = false
+
+                override fun onAnimationCancel(animation: Animator) {
+                    cancelled = true
+                }
+
+                override fun onAnimationEnd(animation: Animator) {
+                    if (cancelled) return
+                    // The layout reports the state it settled in itself, once it has seen a
+                    // few frames of the transition. An animation that skipped those, with
+                    // animations turned off in the developer options, leaves that to us.
+                    layout.post {
+                        if (layout.currentState == stateId && settledSheetState != stateId) {
+                            onSheetStateChanged(stateId)
+                        }
+                    }
+                }
+            })
+            start()
+        }
+    }
+
+    /** How long the sheet takes between the two states; see integers.xml. */
+    private fun sheetDuration(fromState: Int, toState: Int): Long = resources.getInteger(
+        if (fromState in HISTORY_ORIGINS || toState in HISTORY_ORIGINS) {
+            R.integer.history_duration
+        } else {
+            R.integer.advanced_pad_duration
+        }
+    ).toLong()
 
     /**
      * The display sheet settled in [stateId]. Whatever is folded to nothing or slid off screen
@@ -402,6 +477,7 @@ class Calculator : AppCompatActivity(), OnTextSizeChangeListener, AlertDialogFra
      * from accessibility services and focus meanwhile.
      */
     private fun onSheetStateChanged(stateId: Int) {
+        settledSheetState = stateId
         val advancedShowing = stateId == R.id.state_advanced
         val historyShowing = stateId in HISTORY_ORIGINS
         advancedPad.importantForAccessibility = importantIf(advancedShowing)
@@ -551,8 +627,7 @@ class Calculator : AppCompatActivity(), OnTextSizeChangeListener, AlertDialogFra
         when {
             stopActionModeOrContextMenu() -> moveTaskToBack(true)
             // Back from the history returns the sheet to where it was pulled down from.
-            isHistoryShowing ->
-                mainCalculator.transitionToState(HISTORY_ORIGINS.getValue(mainCalculator.currentState))
+            isHistoryShowing -> animateSheetTo(HISTORY_ORIGINS.getValue(mainCalculator.currentState))
             else -> moveTaskToBack(true)
         }
     }
@@ -843,12 +918,14 @@ class Calculator : AppCompatActivity(), OnTextSizeChangeListener, AlertDialogFra
     // Index is Evaluator.MAIN_INDEX.
     override fun onReevaluate(index: Long) = resultText.onReevaluate(index)
 
-    /** The formula's text size animation, see onTextSizeChanged(); its timing is loaded once. */
+    /** The app's one easing curve, loaded once; see interpolator/standard.xml. */
+    private val standardInterpolator by lazy { AnimationUtils.loadInterpolator(this, R.interpolator.standard) }
+
+    /** The formula's text size animation, see onTextSizeChanged(); its duration is loaded once. */
     private var textSizeAnimator: AnimatorSet? = null
     private val textSizeAnimationDuration by lazy {
         resources.getInteger(android.R.integer.config_mediumAnimTime).toLong()
     }
-    private val textSizeInterpolator by lazy { AnimationUtils.loadInterpolator(this, R.interpolator.standard) }
 
     override fun onTextSizeChanged(textView: TextView, oldSize: Float) {
         // Only animate text changes that occur from user input.
@@ -870,7 +947,7 @@ class Calculator : AppCompatActivity(), OnTextSizeChangeListener, AlertDialogFra
                 ObjectAnimator.ofFloat(textView, View.TRANSLATION_Y, translationY, 0.0f)
             )
             duration = textSizeAnimationDuration
-            interpolator = textSizeInterpolator
+            interpolator = standardInterpolator
             start()
         }
     }
@@ -1098,6 +1175,7 @@ class Calculator : AppCompatActivity(), OnTextSizeChangeListener, AlertDialogFra
         // activity's window.
         overflowMenu?.dismiss()
         textSizeAnimator?.cancel()
+        sheetAnimator?.cancel()
         super.onDestroy()
     }
 
