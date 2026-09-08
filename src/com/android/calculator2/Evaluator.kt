@@ -287,6 +287,18 @@ class Evaluator private constructor(
             resultStringOffsetReq = 0
             msdIndex = INVALID_MSD
         }
+
+        /**
+         * Take over the result of the evaluation of [other], which is a copy of the same
+         * expression. UI thread only.
+         */
+        fun adoptResultOf(other: ExprInfo) {
+            value.set(other.value.get())
+            resultString = other.resultString
+            resultStringOffset = other.resultStringOffset
+            resultStringOffsetReq = other.resultStringOffset
+            msdIndex = other.msdIndex
+        }
     }
 
     /**
@@ -1085,13 +1097,7 @@ class Evaluator private constructor(
         val fromEi = exprInfo(index)
         return ExprInfo(fromEi.expr.copy(), fromEi.degreeMode).apply {
             while (expr.hasTrailingBinary()) expr.delete()
-            if (copyValue) {
-                value = AtomicReference(fromEi.value.get())
-                resultString = fromEi.resultString
-                resultStringOffset = fromEi.resultStringOffset
-                resultStringOffsetReq = fromEi.resultStringOffset
-                msdIndex = fromEi.msdIndex
-            }
+            if (copyValue) adoptResultOf(fromEi)
             longTimeout = fromEi.longTimeout
         }
     }
@@ -1167,14 +1173,25 @@ class Evaluator private constructor(
      * assuming it is already in the database, but may have been lost from the cache.
      * This requires database access only if the local state was preserved, but we
      * recreated the Evaluator.  That excludes the common cases of device rotation, etc.
+     * The main expression must have been evaluated.
      * TODO: Revisit once we deal with database failures. We could just copy from
      * MAIN_INDEX instead, but that loses the timestamp.
      */
     fun represerve() {
-        // Only the cache is filled in, from a row that exists: off the UI thread, which must
-        // not wait for the database to open after a restart. A key pressed before this is
-        // done reads the row itself; see collapse().
-        scope.launch { withContext(Dispatchers.IO) { ensureExprIsCached(getMaxIndex()) } }
+        // The entry is read from the database off the UI thread, which must not wait for the
+        // database to open after a restart. Read that way it has no result of its own, while
+        // the main expression, of which it is the copy, has just been evaluated: it is given
+        // that result, so that continuing the result does not lose it (b/34801142). A key
+        // pressed before this is done reads the entry itself; see collapse().
+        val generation = historyGeneration
+        val result = copy(MAIN_INDEX, true).takeIf { it.validResultString != null }
+        scope.launch {
+            val entry = withContext(Dispatchers.IO) {
+                getMaxIndex().takeIf { it > 0 }?.let { ensureExprIsCached(it) }
+            } ?: return@launch
+            if (result == null || historyGeneration != generation) return@launch
+            if (entry.validResultString == null && entry.evaluator == null) entry.adoptResultOf(result)
+        }
     }
 
     /**
@@ -1213,9 +1230,17 @@ class Evaluator private constructor(
      * non-error result.  Pre-evaluated expressions can never represent an expression for which
      * evaluation to a constructive real diverges.  Subsequent re-evaluation will also not
      * diverge, though it may generate errors of various kinds.  E.g.  sqrt(-10^-1000) .
+     * The expression is the most recent history entry, i.e. the copy of the main expression
+     * that displays the result being continued.
      */
     fun collapse(index: Long) {
-        val longTimeout = ensureExprIsCached(index).longTimeout
+        val entry = ensureExprIsCached(index)
+        // Read from the database after a restart, the entry has no result of its own yet, and
+        // the main expression's is the one it displays; see represerve().
+        if (entry.validResultString == null && entry.evaluator == null && mainExpr.validResultString != null) {
+            entry.adoptResultOf(mainExpr)
+        }
+        val longTimeout = entry.longTimeout
         val abbrvExpr = getCollapsedExpr(index)
         clearMain()
         abbrvExpr?.let(mainExpr.expr::append)
