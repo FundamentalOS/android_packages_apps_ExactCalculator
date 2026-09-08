@@ -66,6 +66,11 @@ android {
     testOptions {
         unitTests.isReturnDefaultValues = true
     }
+    androidResources {
+        // The variable font is 4 MB. Stored uncompressed it is mapped straight from the APK,
+        // where compressed it would be inflated into a private copy for every font instance.
+        noCompress.add("ttf")
+    }
 }
 
 dependencies {

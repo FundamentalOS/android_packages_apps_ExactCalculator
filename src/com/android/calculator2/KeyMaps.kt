@@ -10,8 +10,6 @@ import android.content.Context
 import android.util.Log
 import android.view.View
 
-import androidx.appcompat.app.AppCompatActivity
-
 import java.text.DecimalFormatSymbols
 import java.util.Locale
 
@@ -19,8 +17,9 @@ import java.util.Locale
  * Collection of mapping functions between key ids, characters, internationalized
  * and non-internationalized characters, etc.
  *
- * Everything here is static.
- * All functions are either pure, or are assumed to be called only from a single UI thread.
+ * Everything here is static. All functions are pure, or read locale dependent tables that are
+ * rebuilt as a whole whenever the locale changes, so once [setContext] has been called they may
+ * be called from any thread.
  */
 object KeyMaps {
     const val NOT_DIGIT = 10
@@ -40,7 +39,7 @@ object KeyMaps {
     private const val CHAR_DIGIT_UNKNOWN = ' '
 
     /** The Arabic decimal separator; results are laid out LTR, so they show a comma instead. */
-    private const val RTL_COMMA = '\u066B'
+    private const val RTL_COMMA = '٫'
 
     /** Digit key ids, indexed by digit value. */
     private val DIGITS = listOf(
@@ -183,35 +182,41 @@ object KeyMaps {
 
     private val KEYS_FOR_BYTES = OPERATOR_BYTES.entries.associate { (id, c) -> c to id }
 
-    // The locale's decimal separator: recognized in input from a physical keyboard and shown
-    // in results, whatever label the pad's button carries.
-    private var decimalPt = ' '
+    /**
+     * The locale dependent tables, built for one locale. A complete set is built and then
+     * published at once (see [maps]), so a reader on any thread only ever sees a consistent one.
+     */
+    private class LocaleMaps(
+        val locale: Locale,
+        /**
+         * The locale's decimal separator: recognized in input from a physical keyboard and
+         * shown in results, whatever label the pad's button carries.
+         */
+        val decimalPt: Char,
+        /** Only used for recognizing additional input characters from a physical keyboard. */
+        val piChar: Char,
+        /**
+         * Map typed function name strings to corresponding button ids.
+         * We (now redundantly?) include both localized and English names.
+         */
+        val keyValForFun: Map<String, Int>,
+        /**
+         * Result string corresponding to a character in the calculator result.
+         * The string values in the map are expected to be one character long.
+         */
+        val outputForResultChar: Map<Char, String>
+    )
 
-    // Only used for recognizing additional input characters from a physical keyboard.
-    private var piChar = ' '
+    /** The tables for the locale they were last built for, or null before the first use. */
+    @Volatile
+    private var localeMaps: LocaleMaps? = null
 
     /**
-     * Map typed function name strings to corresponding button ids.
-     * We (now redundantly?) include both localized and English names.
+     * The application context, for looking up the localized key labels. Only the application
+     * context is ever kept here: this object outlives every activity.
      */
-    private var keyValForFun = HashMap<String, Int>()
-
-    /**
-     * Result string corresponding to a character in the calculator result.
-     * The string values in the map are expected to be one character long.
-     */
-    private var outputForResultChar = HashMap<Char, String>()
-
-    /**
-     * Locale corresponding to preceding map and character constants.
-     * We recompute the map if this is not the current locale.
-     */
-    private var localeForMaps: Locale? = null
-
-    /**
-     * Activity to use for looking up buttons.
-     */
-    private var activity: AppCompatActivity? = null
+    @Volatile
+    private var context: Context? = null
 
     /**
      * Map key id to corresponding (internationalized) display string.
@@ -272,19 +277,18 @@ object KeyMaps {
     fun keyForDigVal(v: Int): Int = DIGITS.getOrElse(v) { View.NO_ID }
 
     /**
-     * Set activity used for looking up button labels.
-     * Call only from UI thread.
+     * Set the context used for looking up the localized key labels. Only its application
+     * context is kept, so an activity passed here is not retained.
      */
-    fun setActivity(a: AppCompatActivity?) {
-        activity = a
+    fun setContext(context: Context) {
+        this.context = context.applicationContext
     }
 
     /**
      * Return the button id corresponding to the supplied character or return NO_ID.
-     * Called only by UI thread.
      */
     fun keyForChar(c: Char): Int {
-        validateMaps()
+        val maps = maps()
         if (c.isDigit()) return keyForDigVal(Character.digit(c, 10))
         return when (c) {
             '.', ',' -> R.id.dec_point
@@ -300,28 +304,30 @@ object KeyMaps {
             '%' -> R.id.op_pct
             '(' -> R.id.lparen
             ')' -> R.id.rparen
-            decimalPt -> R.id.dec_point
+            maps.decimalPt -> R.id.dec_point
             // pi is not translated, but it might be typable on a Greek keyboard,
             // or pasted in, so we check ...
-            piChar -> R.id.const_pi
+            maps.piChar -> R.id.const_pi
             else -> View.NO_ID
         }
     }
 
-    private fun requireActivity(): AppCompatActivity =
-        checkNotNull(activity) { "KeyMaps.setActivity() must be called first" }
+    private fun requireContext(): Context =
+        checkNotNull(context) { "KeyMaps.setContext() must be called first" }
 
-    private fun buttonLabel(buttonId: Int): String = requireActivity().getString(KEY_LABELS.getValue(buttonId))
+    private fun buttonLabel(context: Context, buttonId: Int): String =
+        context.getString(KEY_LABELS.getValue(buttonId))
 
     /**
-     * Ensure that the preceding map and character constants correspond to the current locale.
-     * Called only by UI thread.
+     * The tables for the current locale, rebuilt if the locale has changed since they were
+     * built. Two threads finding them stale at the same time merely build the same tables twice.
      */
-    private fun validateMaps() {
+    private fun maps(): LocaleMaps {
         val locale = Locale.getDefault()
-        if (locale == localeForMaps) return
+        localeMaps?.takeIf { it.locale == locale }?.let { return it }
         Log.v("Calculator", "Setting locale to: " + locale.toLanguageTag())
-        keyValForFun = hashMapOf(
+        val context = requireContext()
+        val keyValForFun = hashMapOf(
             "sin" to R.id.fun_sin,
             "cos" to R.id.fun_cos,
             "tan" to R.id.fun_tan,
@@ -336,14 +342,14 @@ object KeyMaps {
             "sqrt" to R.id.op_sqrt // special treatment
         )
         // Also map the (possibly localized) button labels to their ids.
-        FUNCTION_LABELS.keys.forEach { keyValForFun[buttonLabel(it)] = it }
+        FUNCTION_LABELS.keys.forEach { keyValForFun[buttonLabel(context, it)] = it }
 
         // Set locale-dependent character "constants"
         // We recognize this in keyboard input, even if we use a different character.
-        decimalPt = DecimalFormatSymbols.getInstance().decimalSeparator
-        piChar = requireActivity().getString(R.string.const_pi).singleOrNull() ?: ' '
+        val decimalPt = DecimalFormatSymbols.getInstance().decimalSeparator
+        val piChar = context.getString(R.string.const_pi).singleOrNull() ?: ' '
 
-        outputForResultChar = hashMapOf(
+        val outputForResultChar = hashMapOf(
             'e' to "E",
             'E' to "E",
             ' ' to CHAR_DIGIT_UNKNOWN.toString(),
@@ -359,11 +365,12 @@ object KeyMaps {
             '√' to "√", // SQUARE ROOT
             'π' to "π" // GREEK SMALL LETTER PI
         )
-        outputForResultChar['-'] = buttonLabel(R.id.op_sub)
+        outputForResultChar['-'] = buttonLabel(context, R.id.op_sub)
         outputForResultChar['.'] = if (decimalPt == RTL_COMMA) "," else decimalPt.toString()
-        DIGITS.forEachIndexed { i, id -> outputForResultChar['0' + i] = buttonLabel(id) }
+        DIGITS.forEachIndexed { i, id -> outputForResultChar['0' + i] = buttonLabel(context, id) }
 
-        localeForMaps = locale
+        return LocaleMaps(locale, decimalPt, piChar, keyValForFun, outputForResultChar)
+            .also { localeMaps = it }
     }
 
     /**
@@ -371,21 +378,18 @@ object KeyMaps {
      * the next "(".  Return NO_ID if there is none.
      * We currently check for both (possibly localized) button labels, and standard
      * English names.  (They should currently be the same, and hence this is currently redundant.)
-     * Callable only from UI thread.
      */
     fun funForString(s: String, pos: Int): Int {
-        validateMaps()
         val parenPos = s.indexOf('(', pos).takeIf { it != -1 } ?: return View.NO_ID
-        return keyValForFun[s.substring(pos, parenPos)] ?: View.NO_ID
+        return maps().keyValForFun[s.substring(pos, parenPos)] ?: View.NO_ID
     }
 
     /**
      * Return the localization of the string s representing a numeric answer.
-     * Callable only from UI thread.
      * A trailing e is treated as the mathematical constant, not an exponent.
      */
     fun translateResult(s: String): String {
-        validateMaps()
+        val outputForResultChar = maps().outputForResultChar
         return buildString {
             s.forEachIndexed { i, c ->
                 if (i < s.length - 1 || c != 'e') {

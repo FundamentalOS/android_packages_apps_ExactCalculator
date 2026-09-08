@@ -21,10 +21,8 @@ import androidx.datastore.preferences.preferencesDataStore
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.Flow
-import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.runBlocking
 
 // One DataStore per process. Settings written by older versions with SharedPreferences are
 // migrated on first access, so the key names below must stay the same.
@@ -37,7 +35,8 @@ private val Context.dataStore: DataStore<Preferences> by preferencesDataStore(
 
 /**
  * The calculator's persistent settings, backed by Preferences DataStore.
- * Writes are applied asynchronously on [scope], in the order they were requested.
+ * Reads are asynchronous; writes are applied asynchronously on [scope], in the order they were
+ * requested.
  */
 class CalculatorPreferences(context: Context, private val scope: CoroutineScope) {
 
@@ -66,13 +65,6 @@ class CalculatorPreferences(context: Context, private val scope: CoroutineScope)
 
     /** The settings, re-emitted whenever any of them changes. */
     val snapshots: Flow<Snapshot> = dataStore.data.map(Snapshot::from)
-
-    /**
-     * Read the current settings synchronously.
-     * This blocks on a small file read, exactly like SharedPreferences used to; it is meant to
-     * be called once, at start-up, before anything is displayed.
-     */
-    fun readBlocking(): Snapshot = runBlocking { snapshots.first() }
 
     fun setDegreeMode(degreeMode: Boolean) = edit { it[DEGREE_MODE] = degreeMode }
 

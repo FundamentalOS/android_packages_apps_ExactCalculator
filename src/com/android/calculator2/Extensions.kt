@@ -154,6 +154,31 @@ fun Object.waitUntil(condition: () -> Boolean) {
     }
 }
 
+/**
+ * Wait on this monitor until [condition] holds or [timeoutMillis] have passed; returns whether
+ * it holds. Must be called while holding the monitor. Interrupts are deferred as in [waitUntil].
+ */
+@Suppress("PLATFORM_CLASS_MAPPED_TO_KOTLIN")
+fun Object.waitUntil(timeoutMillis: Long, condition: () -> Boolean): Boolean {
+    val deadline = System.nanoTime() + timeoutMillis * 1_000_000L
+    var interrupted = false
+    var holds = condition()
+    while (!holds) {
+        val remainingMillis = (deadline - System.nanoTime()) / 1_000_000L
+        if (remainingMillis <= 0) break
+        try {
+            wait(remainingMillis)
+        } catch (e: InterruptedException) {
+            interrupted = true
+        }
+        holds = condition()
+    }
+    if (interrupted) {
+        Thread.currentThread().interrupt()
+    }
+    return holds
+}
+
 // ---------------------------------------------------------------------------------------------
 // Strings
 // ---------------------------------------------------------------------------------------------

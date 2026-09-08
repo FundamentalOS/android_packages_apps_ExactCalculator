@@ -169,6 +169,9 @@ class Keypad @JvmOverloads constructor(
         var columnCount = 1
         var rowCount = 1
         val keys = mutableListOf<Key>()
+        // The themed contexts by overlay: the pads have a handful of overlays for dozens of
+        // keys, and every wrapper would otherwise resolve a theme of its own.
+        val themes = HashMap<Int, Context>()
         val parser = resources.getXml(res)
         val attrSet = Xml.asAttributeSet(parser)
         try {
@@ -182,7 +185,7 @@ class Keypad @JvmOverloads constructor(
                             rowCount = max(1, a.getInt(R.styleable.KeypadGrid_rowCount, 1))
                             a.recycle()
                         }
-                        "key" -> keys += parseKey(attrSet)
+                        "key" -> keys += parseKey(attrSet, themes)
                     }
                 }
             }
@@ -192,13 +195,17 @@ class Keypad @JvmOverloads constructor(
         return Grid(columnCount, rowCount, keys)
     }
 
-    private fun parseKey(attrSet: AttributeSet): Key {
+    private fun parseKey(attrSet: AttributeSet, themes: MutableMap<Int, Context>): Key {
         val a = context.obtainStyledAttributes(attrSet, R.styleable.Key)
         try {
             // The key's theme overlay names its container and content colours; the background
             // drawable and the state layer in it resolve them from the same context.
             val themeRes = a.getResourceId(R.styleable.Key_android_theme, 0)
-            val themed = if (themeRes != 0) ContextThemeWrapper(context, themeRes) else context
+            val themed = if (themeRes != 0) {
+                themes.getOrPut(themeRes) { ContextThemeWrapper(context, themeRes) }
+            } else {
+                context
+            }
             val labelColor = MaterialColors.getColor(themed, com.google.android.material.R.attr.colorOnContainer, 0)
             val background = checkNotNull(AppCompatResources.getDrawable(themed, R.drawable.pad_button_background)).mutate()
             val shape = (background as? LayerDrawable)?.getDrawable(0) as? GradientDrawable
@@ -288,7 +295,26 @@ class Keypad @JvmOverloads constructor(
             labelBaselineOffset = -(fontMetrics.ascent + fontMetrics.descent) / 2
         }
         iconSize = (keyHeight * ICON_SIZE_RATIO).roundToInt()
+        keys.forEach(::fitDrawables)
         touchHelper.invalidateRoot()
+    }
+
+    /**
+     * Fit the key's pill and icon to its bounds. The radius follows the current size, so a pad
+     * resizing mid-press stays a pill. This is done whenever the bounds or the corners change
+     * rather than in onDraw(): changing a drawable invalidates the view, which from within a
+     * draw costs a further frame.
+     */
+    private fun fitDrawables(key: Key) {
+        key.shape?.let { shape ->
+            val radius = min(key.bounds.width(), key.bounds.height()) / 2f * key.cornerFraction
+            if (shape.cornerRadius != radius) shape.cornerRadius = radius
+        }
+        key.icon?.let { icon ->
+            val left = (key.bounds.exactCenterX() - iconSize / 2f).roundToInt()
+            val top = (key.bounds.exactCenterY() - iconSize / 2f).roundToInt()
+            icon.setBounds(left, top, left + iconSize, top + iconSize)
+        }
     }
 
     override fun onDraw(canvas: Canvas) {
@@ -302,24 +328,19 @@ class Keypad @JvmOverloads constructor(
                     else -> STATE_DEFAULT
                 }
             )
-            // The radius follows the current size, so a pad resizing mid-press stays a pill.
-            key.shape?.let { shape ->
-                val radius = min(key.bounds.width(), key.bounds.height()) / 2f * key.cornerFraction
-                if (shape.cornerRadius != radius) shape.cornerRadius = radius
-            }
             key.background.draw(canvas)
 
-            val centerX = key.bounds.exactCenterX()
-            val centerY = key.bounds.exactCenterY()
             val icon = key.icon
             if (icon != null) {
-                val left = (centerX - iconSize / 2f).roundToInt()
-                val top = (centerY - iconSize / 2f).roundToInt()
-                icon.setBounds(left, top, left + iconSize, top + iconSize)
                 icon.draw(canvas)
             } else if (labelPaint.textSize > 0f) {
                 labelPaint.color = if (key.selected) key.selectedLabelColor else key.labelColor
-                canvas.drawText(key.displayLabel, centerX, centerY + labelBaselineOffset, labelPaint)
+                canvas.drawText(
+                    key.displayLabel,
+                    key.bounds.exactCenterX(),
+                    key.bounds.exactCenterY() + labelBaselineOffset,
+                    labelPaint
+                )
             }
         }
     }
@@ -395,6 +416,7 @@ class Keypad @JvmOverloads constructor(
             interpolator = cornerInterpolator
             addUpdateListener {
                 key.cornerFraction = it.animatedValue as Float
+                fitDrawables(key)
                 invalidate()
             }
             start()
@@ -410,6 +432,7 @@ class Keypad @JvmOverloads constructor(
             key.cornerAnimator = null
             key.cornerFraction = 1f
             key.pressed = false
+            fitDrawables(key)
         }
         super.onDetachedFromWindow()
     }

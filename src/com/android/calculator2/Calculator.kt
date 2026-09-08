@@ -254,7 +254,7 @@ class Calculator : AppCompatActivity(), OnTextSizeChangeListener, AlertDialogFra
         setContentView(R.layout.activity_calculator)
 
         mainCalculator = findViewById(R.id.main_calculator)
-        findViewById<View>(R.id.overflow).setOnClickListener { overflowMenu.show() }
+        findViewById<View>(R.id.overflow).setOnClickListener { showOverflowMenu() }
         setupInsets()
         modeView = findViewById(R.id.mode)
         // The toolbar's mode label switches the mode just like the key on the advanced pad.
@@ -270,7 +270,7 @@ class Calculator : AppCompatActivity(), OnTextSizeChangeListener, AlertDialogFra
         evaluator = Evaluator.getInstance(this)
         resultText.setEvaluator(evaluator, Evaluator.MAIN_INDEX)
         observeEvaluator()
-        KeyMaps.setActivity(this)
+        KeyMaps.setContext(this)
 
         inputPad = findViewById(R.id.input_pad)
         advancedPad = findViewById(R.id.advanced_pad)
@@ -456,8 +456,9 @@ class Calculator : AppCompatActivity(), OnTextSizeChangeListener, AlertDialogFra
         outState.putBoolean(KEY_INVERSE_MODE, inverseMode)
         outState.putBoolean(KEY_ADVANCED_PAD, advancedToggle.isChecked)
         // We must wait for asynchronous writes to complete, since outState may contain
-        // references to expressions being written.
-        evaluator.waitForWrites()
+        // references to expressions being written. Not indefinitely, though: the database
+        // thread may be compacting a just erased history, and the UI must not freeze on that.
+        if (!evaluator.waitForWrites()) Log.w(TAG, "State saved with database writes still pending")
     }
 
     // Set the state, updating delete label and display colors.
@@ -842,6 +843,13 @@ class Calculator : AppCompatActivity(), OnTextSizeChangeListener, AlertDialogFra
     // Index is Evaluator.MAIN_INDEX.
     override fun onReevaluate(index: Long) = resultText.onReevaluate(index)
 
+    /** The formula's text size animation, see onTextSizeChanged(); its timing is loaded once. */
+    private var textSizeAnimator: AnimatorSet? = null
+    private val textSizeAnimationDuration by lazy {
+        resources.getInteger(android.R.integer.config_mediumAnimTime).toLong()
+    }
+    private val textSizeInterpolator by lazy { AnimationUtils.loadInterpolator(this, R.interpolator.standard) }
+
     override fun onTextSizeChanged(textView: TextView, oldSize: Float) {
         // Only animate text changes that occur from user input.
         if (currentState != CalculatorState.INPUT) return
@@ -852,16 +860,19 @@ class Calculator : AppCompatActivity(), OnTextSizeChangeListener, AlertDialogFra
         val translationX = (1.0f - textScale) * (textView.width / 2.0f - textView.paddingEnd)
         val translationY = (1.0f - textScale) * (textView.height / 2.0f - textView.paddingBottom)
 
-        AnimatorSet().apply {
+        // A size change while the last one is still animating starts over from the new size.
+        textSizeAnimator?.cancel()
+        textSizeAnimator = AnimatorSet().apply {
             playTogether(
                 ObjectAnimator.ofFloat(textView, View.SCALE_X, textScale, 1.0f),
                 ObjectAnimator.ofFloat(textView, View.SCALE_Y, textScale, 1.0f),
                 ObjectAnimator.ofFloat(textView, View.TRANSLATION_X, translationX, 0.0f),
                 ObjectAnimator.ofFloat(textView, View.TRANSLATION_Y, translationY, 0.0f)
             )
-            duration = resources.getInteger(android.R.integer.config_mediumAnimTime).toLong()
-            interpolator = AnimationUtils.loadInterpolator(this@Calculator, R.interpolator.standard)
-        }.start()
+            duration = textSizeAnimationDuration
+            interpolator = textSizeInterpolator
+            start()
+        }
     }
 
     /**
@@ -1061,8 +1072,9 @@ class Calculator : AppCompatActivity(), OnTextSizeChangeListener, AlertDialogFra
                 // TODO: It's not clear what we should really do here. This is an initial
                 // hack. The memory menu items follow memoryIndexFlow.
                 onClearEnd()
-                // The rows refer to expressions that are gone; empty the list before it slides away.
-                historyFragment?.refresh()
+                // The rows refer to expressions that are gone; empty the list before it slides
+                // away, without asking the database, which is busy erasing.
+                historyFragment?.clear()
                 onBackPressedDispatcher.onBackPressed()
             }
             // Timeout extension request.
@@ -1072,8 +1084,21 @@ class Calculator : AppCompatActivity(), OnTextSizeChangeListener, AlertDialogFra
     }
 
     /** The overflow menu, anchored to the button at the end of the display's toolbar. */
-    private val overflowMenu by lazy {
-        OverflowMenu(findViewById(R.id.overflow), R.menu.activity_calculator, ::onOverflowItemSelected)
+    private var overflowMenu: OverflowMenu? = null
+
+    private fun showOverflowMenu() {
+        val menu = overflowMenu ?: OverflowMenu(
+            findViewById(R.id.overflow), R.menu.activity_calculator, ::onOverflowItemSelected
+        ).also { overflowMenu = it }
+        menu.show()
+    }
+
+    override fun onDestroy() {
+        // The menu is a window of its own; open, it would be reported as leaked with the
+        // activity's window.
+        overflowMenu?.dismiss()
+        textSizeAnimator?.cancel()
+        super.onDestroy()
     }
 
     private fun onOverflowItemSelected(item: MenuItem): Boolean {

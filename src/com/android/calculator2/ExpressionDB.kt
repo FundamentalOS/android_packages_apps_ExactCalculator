@@ -269,12 +269,14 @@ class ExpressionDB(context: Context) {
         waitForDBInitialized()
         synchronized(lock) { dbInitialized = false }
         scope.launch {
+            synchronized(lock) {
+                // The cursor is over the table about to go. The new, empty table needs none
+                // until the next start; rows added to it are read directly, see getRow().
+                allCursor?.close()
+                allCursor = null
+            }
             expressionDB.execSQL(SQL_DROP_TIMESTAMP_INDEX)
             expressionDB.execSQL(SQL_DROP_TABLE)
-            runCatching { expressionDB.execSQL("VACUUM") }.onFailure {
-                // Should only happen with concurrent execution, which should be impossible.
-                Log.v("Calculator", "Database VACUUM failed\n", it)
-            }
             expressionDB.execSQL(SQL_CREATE_ENTRIES)
             expressionDB.execSQL(SQL_CREATE_TIMESTAMP_INDEX)
             synchronized(lock) {
@@ -287,6 +289,15 @@ class ExpressionDB(context: Context) {
                 dbInitialized = true
                 lock.notifyAll()
             }
+            // Give the space back to the file system. This can take a while on a large
+            // history, so it is done once everything is usable again: it only delays writes
+            // submitted meanwhile, which queue behind it on this thread, instead of making
+            // the UI thread wait for it.
+            runCatching { expressionDB.execSQL("VACUUM") }.onFailure {
+                // Should only happen with a statement still in progress, which should be
+                // impossible.
+                Log.v("Calculator", "Database VACUUM failed\n", it)
+            }
         }
     }
 
@@ -297,12 +308,12 @@ class ExpressionDB(context: Context) {
     private fun writeStarted() = synchronized(writeCountsLock) { ++incompleteWrites }
 
     /**
-     * Wait for in-flight writes to complete.
-     * This is not safe to call from the database thread, since the writes it would wait for
-     * run on that very thread.
+     * Wait for in-flight writes to complete, for at most [timeoutMillis]; returns whether they
+     * have. This is not safe to call from the database thread, since the writes it would wait
+     * for run on that very thread.
      */
-    fun waitForWrites() =
-        synchronized(writeCountsLock) { writeCountsLock.waitUntil { incompleteWrites == 0 } }
+    fun waitForWrites(timeoutMillis: Long): Boolean =
+        synchronized(writeCountsLock) { writeCountsLock.waitUntil(timeoutMillis) { incompleteWrites == 0 } }
 
     /**
      * Insert the given row in the database. Runs on the database thread.
@@ -379,23 +390,22 @@ class ExpressionDB(context: Context) {
         }
 
     /**
-     * Retrieve the row at the given offset from allCursorBase.
-     * Note the argument is NOT an expression index!
+     * Retrieve the row with the given index at the given offset from allCursorBase, or with
+     * a direct query if the cursor cannot reach it (it is gone after the history is erased).
      * We assume that the database has been initialized, and the argument has been range checked.
      */
-    private fun getRowFromCursor(offset: Int): RowData = synchronized(lock) {
-        val cursor = allCursor?.takeIf { it.moveToPosition(offset) } ?: run {
-            Log.e("Calculator", "Failed to move cursor to position $offset")
-            setBadDB()
-            return makeBadRow()
+    private fun getRowFromCursor(index: Long, offset: Int): RowData {
+        synchronized(lock) {
+            allCursor?.takeIf { it.moveToPosition(offset) }?.let { return RowData.fromCursor(it) }
         }
-        RowData.fromCursor(cursor)
+        return getRowDirect(index)
     }
 
     /**
      * Retrieve the database row at the given index.
-     * We currently assume that we never read data that we added since we initialized the database.
-     * This makes sense, since we cache it anyway. And we should always cache recently added data.
+     * Rows added since the database was initialized are normally cached by the caller, so that
+     * they need not be read at all; when they are, or after the history was erased, they lie
+     * beyond the cursor and are read directly.
      */
     fun getRow(index: Long): RowData {
         waitForDBInitialized()
@@ -408,9 +418,7 @@ class ExpressionDB(context: Context) {
         }
         // We currently assume that the only gap between expression indices is the one around 0.
         val position = allCursorBase - index.toInt() - (if (index < 0) GAP.toInt() else 0)
-        if (position < 0) {
-            throw AssertionError("Database access out of range, index = $index rel. pos. = $position")
-        }
+        if (position < 0) return getRowDirect(index)
         if (index < 0) {
             // Avoid using allCursor to read data that's far away from the current position,
             // since we're likely to have to return to the current position.
@@ -423,7 +431,7 @@ class ExpressionDB(context: Context) {
         }
         // In the positive index case, it's probably OK to cross a cursor boundary, since
         // we're much more likely to stay in the new window.
-        return getRowFromCursor(position)
+        return getRowFromCursor(index, position)
     }
 
     fun getMinIndex(): Long {
@@ -437,6 +445,10 @@ class ExpressionDB(context: Context) {
     }
 
     fun close() {
+        synchronized(lock) {
+            allCursor?.close()
+            allCursor = null
+        }
         expressionDBHelper.close()
         dbDispatcher.close()
     }

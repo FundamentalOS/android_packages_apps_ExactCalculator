@@ -13,6 +13,7 @@ import android.view.ViewGroup
 
 import androidx.appcompat.widget.Toolbar
 import androidx.fragment.app.Fragment
+import androidx.lifecycle.lifecycleScope
 import androidx.recyclerview.widget.RecyclerView
 import androidx.recyclerview.widget.RecyclerView.SCROLL_STATE_DRAGGING
 
@@ -25,7 +26,8 @@ class HistoryFragment : Fragment() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        adapter = HistoryAdapter(ArrayList())
+        // The rows are read off the UI thread on the fragment's scope; see HistoryAdapter.
+        adapter = HistoryAdapter(lifecycleScope)
     }
 
     override fun onCreateView(
@@ -62,18 +64,21 @@ class HistoryFragment : Fragment() {
 
     /**
      * Reload the list from the evaluator. The panel stays attached while it is closed, so this
-     * is called as the sheet starts to reveal it: results may have been added, or the history
-     * cleared, meanwhile. Items are filled in lazily as rows are bound; an empty history shows a
-     * single placeholder item.
+     * is called as the sheet starts to reveal it: results may have been added meanwhile. The
+     * rows shown before are kept and the new ones are read as they are needed; an empty
+     * history shows a single placeholder item.
      */
     fun refresh() {
         val evaluator = evaluator ?: return
-        adapter.dataSet = MutableList<HistoryItem?>(evaluator.getMaxIndex().toInt()) { null }
-            .ifEmpty { mutableListOf(HistoryItem()) }
-        @Suppress("NotifyDataSetChanged")
-        adapter.notifyDataSetChanged()
+        adapter.setHistory(evaluator.getMaxIndex())
         recyclerView?.scrollToPosition(0)
     }
+
+    /**
+     * The history has been erased: show the placeholder right away. Nothing is asked of the
+     * database, which is busy erasing and would make the UI thread wait for it.
+     */
+    fun clear() = adapter.clear()
 
     /** The panel has been closed: stop computing the results of the rows that were showing. */
     fun onClosed() {

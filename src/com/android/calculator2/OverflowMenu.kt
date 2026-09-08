@@ -63,4 +63,12 @@ class OverflowMenu(
      * offsets cancel out the room left around the card for its shadow.
      */
     fun show() = window.showAsDropDown(anchor, shadow, -shadow, Gravity.END)
+
+    /**
+     * Close the menu if it is open. The activity does this as it is destroyed: the menu is a
+     * window of its own, and would otherwise be reported as leaked when the activity's goes.
+     */
+    fun dismiss() {
+        if (window.isShowing) window.dismiss()
+    }
 }

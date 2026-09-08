@@ -43,8 +43,10 @@ import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runInterruptible
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 
 import kotlin.math.ceil
@@ -276,6 +278,15 @@ class Evaluator private constructor(
         /** The cached decimal result, if evaluation completed without error. */
         val validResultString: String?
             get() = resultString?.takeUnless { it == ERRONEOUS_RESULT }
+
+        /** Forget the result of the evaluation; the expression stays. UI thread only. */
+        fun clearResult() {
+            value.set(null)
+            resultString = null
+            resultStringOffset = 0
+            resultStringOffsetReq = 0
+            msdIndex = INVALID_MSD
+        }
     }
 
     /**
@@ -319,7 +330,14 @@ class Evaluator private constructor(
     /** Index of "memory" expression, or 0 if unused. */
     val memoryIndex: Long get() = _memoryIndex.value
 
-    private val _degreeMode: MutableStateFlow<Boolean>
+    private val _degreeMode = MutableStateFlow(false)
+
+    /**
+     * Whether the UI has set the degree mode, from the user or from saved state, so that the
+     * persisted setting, which is read in the background, must not override it; see
+     * loadSettings().
+     */
+    private var degreeModeSet = false
 
     /** Whether the main expression is evaluated in degrees rather than radians. */
     val degreeModeFlow: StateFlow<Boolean> get() = _degreeMode
@@ -340,6 +358,17 @@ class Evaluator private constructor(
 
     private val exprs = ConcurrentHashMap<Long, ExprInfo>()
 
+    /**
+     * The indices of the expressions other than the main one whose results are cached, least
+     * recently used first. Every history row shown adds one, so the cache is trimmed to
+     * MAX_CACHED_RESULTS of them when the history closes, and when it has grown well beyond
+     * that while it is open; see trimResultCache(). UI thread only.
+     */
+    private val cachedResults = LinkedHashSet<Long>()
+
+    /** Incremented by clearEverything(), so that work begun before it can tell. */
+    private var historyGeneration = 0
+
     // The database holding persistent expressions.
     private val exprDB = ExpressionDB(context)
 
@@ -351,16 +380,41 @@ class Evaluator private constructor(
     }
 
     init {
-        val settings = preferences.readBlocking()
-        _degreeMode = MutableStateFlow(settings.degreeMode)
-        setMainExpr(ExprInfo(CalculatorExpr(), settings.degreeMode))
-        savedName = settings.savedName
-        // -1 could have been stored by an old bug; recover from that corruption.
-        if (settings.savedIndex != 0L && settings.savedIndex != -1L) {
-            setSavedIndexWhenEvaluated(settings.savedIndex)
-        }
-        if (settings.memoryIndex != 0L && settings.memoryIndex != -1L) {
-            setMemoryIndexWhenEvaluated(settings.memoryIndex, false /* no need to persist again */)
+        setMainExpr(ExprInfo(CalculatorExpr(), false))
+        loadSettings()
+    }
+
+    /**
+     * Apply the persisted settings once they have been read, which is done off the UI thread:
+     * the degree mode, unless the UI has set one meanwhile, the saved name, and the saved and
+     * memory expressions. Those are read from the database off the UI thread too, before
+     * their evaluation is requested, so that the UI thread never waits for the database to
+     * open while the calculator starts.
+     */
+    private fun loadSettings() {
+        val generation = historyGeneration
+        scope.launch {
+            val settings = withContext(Dispatchers.IO) { preferences.snapshots.first() }
+            if (!degreeModeSet) {
+                mainExpr.degreeMode = settings.degreeMode
+                _degreeMode.value = settings.degreeMode
+            }
+            if (savedName == CalculatorPreferences.DEFAULT_SAVED_NAME) savedName = settings.savedName
+            // -1 could have been stored by an old bug; recover from that corruption. A value
+            // set meanwhile, by the user, is the newer one and wins.
+            val savedIndex = settings.savedIndex
+                .takeIf { it != 0L && it != -1L && this@Evaluator.savedIndex == 0L }
+            val memoryIndex = settings.memoryIndex
+                .takeIf { it != 0L && it != -1L && this@Evaluator.memoryIndex == 0L }
+            val indices = listOfNotNull(savedIndex, memoryIndex)
+            if (indices.isEmpty()) return@launch
+            val cached = withContext(Dispatchers.IO) {
+                // The history may be erased under the read; the indices are gone with it.
+                runCatching { indices.forEach { ensureExprIsCached(it) } }.isSuccess
+            }
+            if (!cached || historyGeneration != generation) return@launch
+            savedIndex?.let(::setSavedIndexWhenEvaluated)
+            memoryIndex?.let { setMemoryIndexWhenEvaluated(it, false /* no need to persist again */) }
         }
     }
 
@@ -566,7 +620,10 @@ class Evaluator private constructor(
                 }
                 listener.onCancelled(index)
             } else {
-                if (evaluation.required) exprInfo.resultString = ERRONEOUS_RESULT
+                if (evaluation.required) {
+                    exprInfo.resultString = ERRONEOUS_RESULT
+                    noteResultCached(index)
+                }
                 listener.onError(index, result.errorResourceId)
             }
             return
@@ -575,6 +632,7 @@ class Evaluator private constructor(
         val resultString = result.newResultString
         exprInfo.resultString = resultString
         exprInfo.resultStringOffset = result.newResultStringOffset
+        noteResultCached(index)
         val dotIndex = resultString.indexOf('.')
         val truncatedWholePart = resultString.substring(0, dotIndex)
         // Recheck display precision; it may change, since display dimensions may have been
@@ -599,10 +657,17 @@ class Evaluator private constructor(
      * completed. Runs on the UI thread, with the actual computation on a background thread.
      */
     private suspend fun reevaluate(index: Long, exprInfo: ExprInfo, precOffset: Int, listener: EvaluationListener) {
+        // The result may have been dropped from the cache since; see trimResultCache(). There
+        // is then nothing to refine; the next display of the expression evaluates it afresh.
+        val value = exprInfo.value.get() ?: run {
+            exprInfo.resultStringOffsetReq = exprInfo.resultStringOffset
+            exprInfo.evaluator = null
+            return
+        }
         val result = try {
             compute {
                 try {
-                    ReevalResult(checkNotNull(exprInfo.value.get()).toStringTruncated(precOffset), precOffset)
+                    ReevalResult(value.toStringTruncated(precOffset), precOffset)
                 } catch (e: ArithmeticException) {
                     null
                 } catch (e: CR.PrecisionOverflowException) {
@@ -617,11 +682,14 @@ class Evaluator private constructor(
             // Invoker should have left no trace of us.
             return
         }
+        // Done before the listener is told, which may at once request the next reevaluation.
+        exprInfo.evaluator = null
         if (result == null) {
             // This should only be possible in the extremely rare case of encountering a
             // domain error while reevaluating or in case of a precision overflow.  We don't
             // know of a way to get the latter with a plausible amount of user input.
             exprInfo.resultString = ERRONEOUS_RESULT
+            noteResultCached(index)
             listener.onError(index, R.string.error_nan)
         } else {
             if (result.newResultStringOffset < exprInfo.resultStringOffset) {
@@ -632,9 +700,9 @@ class Evaluator private constructor(
                 result.newResultString, result.newResultStringOffset
             )
             exprInfo.resultStringOffset = result.newResultStringOffset
+            noteResultCached(index)
             listener.onReevaluate(index)
         }
-        exprInfo.evaluator = null
     }
 
     /**
@@ -738,13 +806,7 @@ class Evaluator private constructor(
     }
 
     /** Clear the cache for the main expression. */
-    private fun clearMainCache() = mainExpr.run {
-        value.set(null)
-        resultString = null
-        resultStringOffset = 0
-        resultStringOffsetReq = 0
-        msdIndex = INVALID_MSD
-    }
+    private fun clearMainCache() = mainExpr.clearResult()
 
     fun clearMain() {
         mainExpr.expr.clear()
@@ -759,6 +821,8 @@ class Evaluator private constructor(
         setMemoryIndex(0)
         exprDB.eraseAll()
         exprs.clear()
+        cachedResults.clear()
+        historyGeneration++
         setMainExpr(ExprInfo(CalculatorExpr(), dm))
     }
 
@@ -782,6 +846,7 @@ class Evaluator private constructor(
 
     /** Notify listener of a previously completed evaluation. */
     private fun notifyImmediately(index: Long, ei: ExprInfo, listener: EvaluationListener, cmi: CharMetricsInfo) {
+        noteResultCached(index)
         val resultString = checkNotNull(ei.resultString)
         val dotIndex = resultString.indexOf('.')
         val leastDigOffset = getLsdOffset(checkNotNull(ei.value.get()), resultString, dotIndex)
@@ -891,7 +956,42 @@ class Evaluator private constructor(
      * Quietly cancel all evaluations associated with expressions other than the main one.
      * These are currently the evaluations associated with the history fragment.
      */
-    fun cancelNonMain() = exprs.values.filter { it !== mainExpr }.forEach { cancel(it, true) }
+    fun cancelNonMain() {
+        exprs.values.filter { it !== mainExpr }.forEach { cancel(it, true) }
+        trimResultCache()
+    }
+
+    /** Note that the expression at [index] has a cached result, and is the most recently used. */
+    private fun noteResultCached(index: Long) {
+        if (index == MAIN_INDEX) return
+        cachedResults.remove(index)
+        cachedResults.add(index)
+        if (cachedResults.size > MAX_CACHED_RESULTS * RESULT_CACHE_SLACK) trimResultCache()
+    }
+
+    /**
+     * Drop the cached results of all but the MAX_CACHED_RESULTS most recently used expressions
+     * other than the main one, so that the results of every history row ever shown do not
+     * accumulate for the life of the process. Kept in any case are the memory and saved
+     * expressions and the most recent history entry, which a displayed result may still be
+     * continued from, and anything being evaluated. The expressions themselves stay cached; a
+     * dropped result is computed again when it is next needed, as when its row is shown again.
+     */
+    private fun trimResultCache() {
+        var excess = cachedResults.size - MAX_CACHED_RESULTS
+        if (excess <= 0) return
+        val latest = exprs.keys.filter { it > 0 }.maxOrNull()
+        val iterator = cachedResults.iterator()
+        while (excess > 0 && iterator.hasNext()) {
+            val index = iterator.next()
+            if (index == memoryIndex || index == savedIndex || index == latest) continue
+            val ei = exprs[index]
+            if (ei?.evaluator != null) continue
+            ei?.clearResult()
+            iterator.remove()
+            excess--
+        }
+    }
 
     /**
      * Restore the evaluator state, including the current expression.
@@ -900,6 +1000,9 @@ class Evaluator private constructor(
         changedValue = true
         try {
             mainExpr.degreeMode = input.readBoolean()
+            // The saved state's mode is the one in use; the persisted setting must not
+            // override it.
+            degreeModeSet = true
             mainExpr.longTimeout = input.readBoolean()
             mainExpr.expr = CalculatorExpr(input)
         } catch (e: IOException) {
@@ -967,6 +1070,7 @@ class Evaluator private constructor(
      */
     fun setDegreeMode(degreeMode: Boolean) {
         changedValue = true
+        degreeModeSet = true
         mainExpr.degreeMode = degreeMode
         _degreeMode.value = degreeMode
         preferences.setDegreeMode(degreeMode)
@@ -1041,6 +1145,7 @@ class Evaluator private constructor(
         // Add newly assigned date to the cache.
         ei.timeStamp = rd.timeStamp
         exprs[resultIndex] = ei
+        if (ei.resultString != null) noteResultCached(resultIndex)
         return resultIndex
     }
 
@@ -1066,7 +1171,10 @@ class Evaluator private constructor(
      * MAIN_INDEX instead, but that loses the timestamp.
      */
     fun represerve() {
-        ensureExprIsCached(getMaxIndex())
+        // Only the cache is filled in, from a row that exists: off the UI thread, which must
+        // not wait for the database to open after a restart. A key pressed before this is
+        // done reads the row itself; see collapse().
+        scope.launch { withContext(Dispatchers.IO) { ensureExprIsCached(getMaxIndex()) } }
     }
 
     /**
@@ -1088,7 +1196,7 @@ class Evaluator private constructor(
      */
     private fun getCollapsedExpr(index: Long): CalculatorExpr? {
         val realIndex = if (isMutableIndex(index)) preserve(index, false) else index
-        val ei = exprInfo(realIndex)
+        val ei = ensureExprIsCached(realIndex)
         // An error can occur here only under extremely unlikely conditions.
         // Check anyway, and just refuse.
         // rs *should* never be null, but it happens. Check as a workaround to protect against
@@ -1107,7 +1215,7 @@ class Evaluator private constructor(
      * diverge, though it may generate errors of various kinds.  E.g.  sqrt(-10^-1000) .
      */
     fun collapse(index: Long) {
-        val longTimeout = exprInfo(index).longTimeout
+        val longTimeout = ensureExprIsCached(index).longTimeout
         val abbrvExpr = getCollapsedExpr(index)
         clearMain()
         abbrvExpr?.let(mainExpr.expr::append)
@@ -1158,8 +1266,11 @@ class Evaluator private constructor(
      */
     private fun setMemoryIndexWhenEvaluated(index: Long, persist: Boolean) {
         val listener = SetWhenDoneListener {
-            if (memoryIndex != 0L) throw AssertionError("Overwriting nonzero memory index")
-            if (persist) setMemoryIndex(index) else _memoryIndex.value = index
+            // A value stored to memory meanwhile, as while the persisted one was still being
+            // read at start-up, is the newer one and wins.
+            if (memoryIndex == 0L) {
+                if (persist) setMemoryIndex(index) else _memoryIndex.value = index
+            }
         }
         requireResult(index, listener, DummyCharMetricsInfo)
     }
@@ -1326,9 +1437,10 @@ class Evaluator private constructor(
     }
 
     /**
-     * Wait for pending writes to the database to complete.
+     * Wait for pending writes to the database to complete, for at most a second; returns
+     * whether they have. The database thread may be busy compacting a just erased history.
      */
-    fun waitForWrites() = exprDB.waitForWrites()
+    fun waitForWrites() = exprDB.waitForWrites(WRITE_WAIT_TIMEOUT_MILLIS)
 
     /**
      * Destroy the current evaluator, forcing getInstance to allocate a new one.
@@ -1423,6 +1535,16 @@ class Evaluator private constructor(
          * evaluated, these timeouts should never trigger.
          */
         private const val NON_MAIN_TIMEOUT = 100000L
+
+        /** How long the UI thread waits for pending database writes when the state is saved. */
+        private const val WRITE_WAIT_TIMEOUT_MILLIS = 1000L
+
+        /**
+         * Results of expressions other than the main one kept cached once the history has
+         * closed, and, times RESULT_CACHE_SLACK, before they are trimmed while it is open.
+         */
+        private const val MAX_CACHED_RESULTS = 100
+        private const val RESULT_CACHE_SLACK = 4
 
         /**
          * Maximum result bit length for unrequested, speculative evaluations.

@@ -13,6 +13,9 @@ android_app {
 
     resource_dirs: ["res"],
 
+    // The variable font is 4 MB; stored uncompressed it is mapped straight from the APK.
+    aaptflags: ["-0 .ttf"],
+
     sdk_version: "35",
 
     overrides: ["Calculator"],
